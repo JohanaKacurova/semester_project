@@ -1,0 +1,17 @@
+# Priečinok s dátami
+data/
+
+# ZIP archívy
+*.zip
+
+# Natrénované modely (váhy)
+models/
+
+# Systémové súbory OS
+.DS_Store
+Thumbs.db
+
+# Virtuálne prostredia a cache v Pythone
+venv/
+__pycache__/
+*.pyc
