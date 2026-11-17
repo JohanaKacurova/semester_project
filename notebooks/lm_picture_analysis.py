@@ -7,7 +7,7 @@ Original file is located at
     https://colab.research.google.com/drive/18Pt2QSvpHMvGkc8Hm3MIwT9dVkXmfRds
 """
 
-##violent picture analysis
+## violent picture analysis
 
 import os
 import torch
@@ -16,6 +16,7 @@ import torch.optim as optim
 from torch.utils.data import DataLoader, random_split
 from torchvision import datasets, models, transforms
 from tqdm import tqdm
+from sklearn.metrics import classification_report, confusion_matrix, accuracy_score
 
 # 1. Zariadenie (GPU / CPU)
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -39,17 +40,24 @@ test_transform = transforms.Compose([
 dataset_dir = './data_violence'
 
 if os.path.exists(dataset_dir):
-    full_dataset = datasets.ImageFolder(root=dataset_dir, transform=train_transform)
-    print(f"Nájdené triedy: {full_dataset.classes}")
-    print(f"Celkový počet obrázkov (Violence): {len(full_dataset)}")
+    # Načítame dataset dvakrát s príslušnými transformáciami, aby sa neprepísali
+    full_train_data = datasets.ImageFolder(root=dataset_dir, transform=train_transform)
+    full_test_data = datasets.ImageFolder(root=dataset_dir, transform=test_transform)
 
-    train_size = int(0.8 * len(full_dataset))
-    test_size = len(full_dataset) - train_size
+    class_names = full_train_data.classes
+    print(f"Nájdené triedy: {class_names}")
+    print(f"Celkový počet obrázkov (Violence): {len(full_train_data)}")
 
-    train_dataset, test_dataset = random_split(
-        full_dataset, [train_size, test_size], generator=torch.Generator().manual_seed(42)
+    train_size = int(0.8 * len(full_train_data))
+    test_size = len(full_train_data) - train_size
+
+    # Rovnaký seed (42) zaručí presne rovnaké rozdelenie indexov
+    train_dataset, _ = random_split(
+        full_train_data, [train_size, test_size], generator=torch.Generator().manual_seed(42)
     )
-    test_dataset.dataset.transform = test_transform
+    _, test_dataset = random_split(
+        full_test_data, [train_size, test_size], generator=torch.Generator().manual_seed(42)
+    )
 
     train_loader = DataLoader(train_dataset, batch_size=32, shuffle=True, num_workers=2)
     test_loader = DataLoader(test_dataset, batch_size=32, shuffle=False, num_workers=2)
@@ -88,15 +96,35 @@ if os.path.exists(dataset_dir):
 
         print(f" -> Loss: {running_loss/len(train_dataset):.4f} | Acc: {correct/total*100:.2f}%")
 
-    # 6. Uloženie
+    # 6. Vyhodnotenie na testovacej množine (nevidené dáta)
+    model.eval()
+    all_preds = []
+    all_labels = []
+
+    with torch.no_grad():
+        for images, labels in test_loader:
+            images = images.to(device)
+            outputs = model(images)
+            _, predicted = torch.max(outputs.data, 1)
+            all_preds.extend(predicted.cpu().numpy())
+            all_labels.extend(labels.cpu().numpy())
+
+    print("\n--- Výsledky pre ResNet-18 (Violence) na testovacích dátach ---")
+    print(f"Test Accuracy: {accuracy_score(all_labels, all_preds):.4f}")
+    print("\nClassification Report:")
+    print(classification_report(all_labels, all_preds, target_names=class_names))
+    print("Confusion Matrix:")
+    print(confusion_matrix(all_labels, all_preds))
+
+    # 7. Uloženie
     os.makedirs("./models", exist_ok=True)
     model_path = "./models/resnet_violence.pth"
     torch.save(model.state_dict(), model_path)
-    print(f"Violence model úspešne uložený do: {model_path}\n")
+    print(f"\nViolence model úspešne uložený do: {model_path}\n")
 else:
     print(f"Chyba: Priečinok '{dataset_dir}' nebol nájdený.")
 
-##sexual picture analysis
+## sexual picture analysis
 
 import os
 import torch
@@ -105,6 +133,7 @@ import torch.optim as optim
 from torch.utils.data import DataLoader, random_split
 from torchvision import datasets, models, transforms
 from tqdm import tqdm
+from sklearn.metrics import classification_report, confusion_matrix, accuracy_score
 
 # 1. Zariadenie (GPU / CPU)
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -128,17 +157,22 @@ test_transform = transforms.Compose([
 dataset_dir = './data_sexual'
 
 if os.path.exists(dataset_dir):
-    full_dataset = datasets.ImageFolder(root=dataset_dir, transform=train_transform)
-    print(f"Nájdené triedy: {full_dataset.classes}")
-    print(f"Celkový počet obrázkov (Sexual): {len(full_dataset)}")
+    full_train_data = datasets.ImageFolder(root=dataset_dir, transform=train_transform)
+    full_test_data = datasets.ImageFolder(root=dataset_dir, transform=test_transform)
 
-    train_size = int(0.8 * len(full_dataset))
-    test_size = len(full_dataset) - train_size
+    class_names = full_train_data.classes
+    print(f"Nájdené triedy: {class_names}")
+    print(f"Celkový počet obrázkov (Sexual): {len(full_train_data)}")
 
-    train_dataset, test_dataset = random_split(
-        full_dataset, [train_size, test_size], generator=torch.Generator().manual_seed(42)
+    train_size = int(0.8 * len(full_train_data))
+    test_size = len(full_train_data) - train_size
+
+    train_dataset, _ = random_split(
+        full_train_data, [train_size, test_size], generator=torch.Generator().manual_seed(42)
     )
-    test_dataset.dataset.transform = test_transform
+    _, test_dataset = random_split(
+        full_test_data, [train_size, test_size], generator=torch.Generator().manual_seed(42)
+    )
 
     train_loader = DataLoader(train_dataset, batch_size=32, shuffle=True, num_workers=2)
     test_loader = DataLoader(test_dataset, batch_size=32, shuffle=False, num_workers=2)
@@ -177,10 +211,30 @@ if os.path.exists(dataset_dir):
 
         print(f" -> Loss: {running_loss/len(train_dataset):.4f} | Acc: {correct/total*100:.2f}%")
 
-    # 6. Uloženie
+    # 6. Vyhodnotenie na testovacej množine (nevidené dáta)
+    model.eval()
+    all_preds = []
+    all_labels = []
+
+    with torch.no_grad():
+        for images, labels in test_loader:
+            images = images.to(device)
+            outputs = model(images)
+            _, predicted = torch.max(outputs.data, 1)
+            all_preds.extend(predicted.cpu().numpy())
+            all_labels.extend(labels.cpu().numpy())
+
+    print("\n--- Výsledky pre ResNet-18 (Sexual) na testovacích dátach ---")
+    print(f"Test Accuracy: {accuracy_score(all_labels, all_preds):.4f}")
+    print("\nClassification Report:")
+    print(classification_report(all_labels, all_preds, target_names=class_names))
+    print("Confusion Matrix:")
+    print(confusion_matrix(all_labels, all_preds))
+
+    # 7. Uloženie
     os.makedirs("./models", exist_ok=True)
     model_path = "./models/resnet_sexual.pth"
     torch.save(model.state_dict(), model_path)
-    print(f"Sexual model úspešne uložený do: {model_path}\n")
+    print(f"\nSexual model úspešne uložený do: {model_path}\n")
 else:
     print(f"Chyba: Priečinok '{dataset_dir}' nebol nájdený.")

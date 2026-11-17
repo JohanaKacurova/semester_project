@@ -7,124 +7,95 @@ Original file is located at
     https://colab.research.google.com/drive/1lNDzNpVNXl2dj_bhivMYiS2LG8MI7x5W
 """
 
-## violent text analysis
-
-import pandas as pd
-import re
-from sklearn.model_selection import train_test_split
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.svm import LinearSVC
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import classification_report, accuracy_score
-
-# 1. Load data from the project path
-print("Loading data...")
-file_path = 'train.csv'
-
-# Load first 10,000 rows for fast testing and iteration
-df = pd.read_csv(file_path, nrows=10000)
-
-print(f"Total loaded samples: {len(df)}")
-
-# 2. Check class distribution for Violence (threat column)
-violence_count = df['threat'].sum()
-safe_count = len(df) - violence_count
-print(f"Non-Violence samples: {safe_count}")
-print(f"Violence/Threat samples: {violence_count}")
-
-# 3. Define text cleaning function
-def clean_text(text):
-    if not isinstance(text, str):
-        return ""
-    text = text.lower() # Convert to lowercase
-    text = re.sub(r'http\S+|www\S+|https\S+', '', text, flags=re.MULTILINE) # Remove URLs
-    text = re.sub(r'[^a-zA-ZáäčďéíĺľňóôŕšťúýžÁÄČĎÉÍĹĽŇÓÔŔŠŤÚÝŽ\s]', '', text) # Keep only letters and spaces
-    text = re.sub(r'\s+', ' ', text).strip() # Remove extra spaces
-    return text
-
-print("Cleaning texts...")
+# 1. Načítanie dát (môžeš nechať nrows=10000 alebo načítať celý train.csv)
+df = pd.read_csv("train.csv", nrows=10000)
 df['clean_text'] = df['comment_text'].apply(clean_text)
-print("Cleaning completed!")
 
-# 4. Prepare inputs (X) and target labels (y) for Violence detection
+# 2. Kombinovaný cieľ pre Violence / Severe Aggression
+df['violence_combined'] = (
+    (df['threat'] == 1) |
+    (df['severe_toxic'] == 1) |
+    (df['identity_hate'] == 1)
+).astype(int)
+
+print(f"Počet pozitívnych vzoriek (Violence combined): {df['violence_combined'].sum()}")
+
 X = df['clean_text'].values
-y = df['threat'].values # Target is the 'threat' column
+y = df['violence_combined'].values
 
-# 5. Split into Train (80%) and Test (20%) sets with stratification (crucial for rare classes like threat)
+# 3. Rozdelenie a TF-IDF
 X_train, X_test, y_train, y_test = train_test_split(
     X, y, test_size=0.2, random_state=42, stratify=y
 )
 
-print(f"Training set: {len(X_train)} samples.")
-print(f"Testing set: {len(X_test)} samples.")
+vectorizer_violence = TfidfVectorizer(max_features=5000)
+X_train_vec = vectorizer_violence.fit_transform(X_train)
+X_test_vec = vectorizer_violence.transform(X_test)
 
-# 6. TF-IDF Vectorization
-print("Running TF-IDF vectorization...")
-vectorizer = TfidfVectorizer(max_features=5000)
-
-X_train_vec = vectorizer.fit_transform(X_train)
-X_test_vec = vectorizer.transform(X_test)
-
-print("Vectorization completed!")
-print(f"Training matrix shape: {X_train_vec.shape}")
-
-# 7. Train SVM Model (LinearSVC)
-print("\nTraining SVM model for Violence detection...")
-svm_violence = LinearSVC(random_state=42)
+# 4. Tréning s vyvážením tried
+svm_violence = LinearSVC(class_weight='balanced', random_state=42)
 svm_violence.fit(X_train_vec, y_train)
 
-y_pred_svm = svm_violence.predict(X_test_vec)
-
-print("--- Results for SVM (Violence) ---")
-print(f"Accuracy: {accuracy_score(y_test, y_pred_svm):.4f}")
-print("\nClassification Report:")
-print(classification_report(y_test, y_pred_svm, target_names=['Safe/Other', 'Violence/Threat']))
-
-# 8. Train Random Forest Model
-print("\nTraining Random Forest model for Violence detection...")
-rf_violence = RandomForestClassifier(n_estimators=100, random_state=42, n_jobs=-1)
-rf_violence.fit(X_train_vec, y_train)
-
-y_pred_rf = rf_violence.predict(X_test_vec)
-
-print("--- Results for Random Forest (Violence) ---")
-print(f"Accuracy: {accuracy_score(y_test, y_pred_rf):.4f}")
-print("\nClassification Report:")
-print(classification_report(y_test, y_pred_rf, target_names=['Safe/Other', 'Violence/Threat']))
+y_pred = svm_violence.predict(X_test_vec)
+print(classification_report(y_test, y_pred, target_names=['Safe/Other', 'Violence/Aggression']))
 
 ## sexual text analysis
 
-import pandas as pd
+import os
 import re
+import joblib
+import pandas as pd
 from sklearn.model_selection import train_test_split
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.svm import LinearSVC
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import classification_report, accuracy_score
+from sklearn.metrics import classification_report, accuracy_score, confusion_matrix
+
+# 0. Definícia čistiacej funkcie
+def clean_text(text):
+    if not isinstance(text, str):
+        return ""
+    text = text.lower()
+    text = re.sub(r'http\S+|www\S+|https\S+', '', text, flags=re.MULTILINE)
+    text = re.sub(r'[^a-zA-ZáäčďéíĺľňóôŕšťúýžÁÄČĎÉÍĹĽŇÓÔŔŠŤÚÝŽ\s]', '', text)
+    text = re.sub(r'\s+', ' ', text).strip()
+    return text
 
 # 1. Načítanie dát
 df = pd.read_csv("train.csv", nrows=10000)
 
-# 2. Vyčistenie textu (rovnaká funkcia clean_text)
+# 2. Vyčistenie textu
 df["clean_text"] = df["comment_text"].apply(clean_text)
 
 # 3. Binárny cieľ: Je to obscene (1) alebo nie (0)?
 X = df["clean_text"].values
 y = df["obscene"].values
 
+print(f"Počet pozitívnych vzoriek (Sexual / Obscene): {y.sum()}")
+
 # 4. Train/Test split a TF-IDF
 X_train, X_test, y_train, y_test = train_test_split(
     X, y, test_size=0.2, random_state=42, stratify=y
 )
-vectorizer = TfidfVectorizer(max_features=5000)
-X_train_vec = vectorizer.fit_transform(X_train)
-X_test_vec = vectorizer.transform(X_test)
 
-# 5. Tréning binárneho SVM pre Sexual
-svm_sexual = LinearSVC(random_state=42)
+vectorizer_sexual = TfidfVectorizer(max_features=5000)
+X_train_vec = vectorizer_sexual.fit_transform(X_train)
+X_test_vec = vectorizer_sexual.transform(X_test)
+
+# 5. Tréning binárneho SVM pre Sexual (s vyvážením tried)
+svm_sexual = LinearSVC(class_weight='balanced', random_state=42)
 svm_sexual.fit(X_train_vec, y_train)
 
-# Vyhodnotenie
+# 6. Vyhodnotenie
 y_pred = svm_sexual.predict(X_test_vec)
-print("--- Výsledky pre Sexual / Obscene model ---")
-print(classification_report(y_test, y_pred))
+print("\n--- Výsledky pre Sexual / Obscene model ---")
+print(f"Accuracy: {accuracy_score(y_test, y_pred):.4f}")
+print("\nClassification Report:")
+print(classification_report(y_test, y_pred, target_names=['Safe/Other', 'Sexual/Obscene']))
+print("Confusion Matrix:")
+print(confusion_matrix(y_test, y_pred))
+
+# 7. Uloženie modelu a vektorizátora
+os.makedirs("./models", exist_ok=True)
+joblib.dump(svm_sexual, "./models/svm_sexual.joblib")
+joblib.dump(vectorizer_sexual, "./models/tfidf_sexual.joblib")
+print("\nSexual model a vektorizátor úspešne uložené do ./models/")
