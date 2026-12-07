@@ -7,50 +7,18 @@ Original file is located at
     https://colab.research.google.com/drive/1lNDzNpVNXl2dj_bhivMYiS2LG8MI7x5W
 """
 
-# 1. Načítanie dát (môžeš nechať nrows=10000 alebo načítať celý train.csv)
-df = pd.read_csv("train.csv", nrows=10000)
-df['clean_text'] = df['comment_text'].apply(clean_text)
-
-# 2. Kombinovaný cieľ pre Violence / Severe Aggression
-df['violence_combined'] = (
-    (df['threat'] == 1) |
-    (df['severe_toxic'] == 1) |
-    (df['identity_hate'] == 1)
-).astype(int)
-
-print(f"Počet pozitívnych vzoriek (Violence combined): {df['violence_combined'].sum()}")
-
-X = df['clean_text'].values
-y = df['violence_combined'].values
-
-# 3. Rozdelenie a TF-IDF
-X_train, X_test, y_train, y_test = train_test_split(
-    X, y, test_size=0.2, random_state=42, stratify=y
-)
-
-vectorizer_violence = TfidfVectorizer(max_features=5000)
-X_train_vec = vectorizer_violence.fit_transform(X_train)
-X_test_vec = vectorizer_violence.transform(X_test)
-
-# 4. Tréning s vyvážením tried
-svm_violence = LinearSVC(class_weight='balanced', random_state=42)
-svm_violence.fit(X_train_vec, y_train)
-
-y_pred = svm_violence.predict(X_test_vec)
-print(classification_report(y_test, y_pred, target_names=['Safe/Other', 'Violence/Aggression']))
-
-## sexual text analysis
-
 import os
 import re
 import joblib
 import pandas as pd
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import train_test_split, GridSearchCV
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.svm import LinearSVC
-from sklearn.metrics import classification_report, accuracy_score, confusion_matrix
+from sklearn.linear_model import LogisticRegression
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import classification_report, accuracy_score, confusion_matrix, f1_score
 
-# 0. Definícia čistiacej funkcie
+
 def clean_text(text):
     if not isinstance(text, str):
         return ""
@@ -60,42 +28,134 @@ def clean_text(text):
     text = re.sub(r'\s+', ' ', text).strip()
     return text
 
-# 1. Načítanie dát
+
+def run_text_experiments(df: pd.DataFrame, target_col: str, task_prefix: str, target_names: list):
+    os.makedirs("./models", exist_ok=True)
+    os.makedirs("./models/experiments", exist_ok=True)
+
+    X = df["clean_text"].values
+    y = df[target_col].values
+    print(f"\n===============================")
+    print(f"Úloha: {task_prefix} | Počet pozitívnych vzoriek: {y.sum()} / {len(y)}")
+    print(f"===============================")
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=42, stratify=y
+    )
+
+    vectorizer = TfidfVectorizer(max_features=5000, ngram_range=(1, 2))
+    X_train_vec = vectorizer.fit_transform(X_train)
+    X_test_vec = vectorizer.transform(X_test)
+
+    # Uložíme základný vektorizátor
+    vec_path = f"./models/tfidf_{task_prefix}.joblib"
+    joblib.dump(vectorizer, vec_path)
+
+    experiments = [
+        (
+            "linearsvc",
+            LinearSVC(random_state=42, max_iter=3000),
+            {
+                "C": [0.1, 1.0, 3.0],
+                "class_weight": [None, "balanced"]
+            }
+        ),
+        (
+            "logreg",
+            LogisticRegression(random_state=42, max_iter=1000),
+            {
+                "C": [0.5, 1.0, 3.0],
+                "class_weight": [None, "balanced"]
+            }
+        ),
+        (
+            "rf",
+            RandomForestClassifier(random_state=42, n_jobs=-1),
+            {
+                "n_estimators": [100, 200],
+                "max_depth": [None, 20],
+                "class_weight": [None, "balanced"]
+            }
+        ),
+    ]
+
+    best_f1 = -1.0
+    best_model = None
+    best_name = ""
+    summary_rows = []
+
+    for model_tag, estimator, param_grid in experiments:
+        print(f"\n--- GridSearchCV: {task_prefix} | {model_tag} ---")
+        grid = GridSearchCV(
+            estimator=estimator,
+            param_grid=param_grid,
+            scoring="f1",
+            cv=3,
+            n_jobs=-1
+        )
+        grid.fit(X_train_vec, y_train)
+
+        # Uložíme najlepší model z gridu pre daný algoritmus do ./models/experiments/
+        exp_path = f"./models/experiments/{task_prefix}_{model_tag}_best.joblib"
+        joblib.dump(grid.best_estimator_, exp_path)
+
+        y_pred = grid.predict(X_test_vec)
+        acc = accuracy_score(y_test, y_pred)
+        f1_pos = f1_score(y_test, y_pred, pos_label=1, zero_division=0)
+
+        print(f"Najlepšie parametre: {grid.best_params_} | CV F1: {grid.best_score_:.4f}")
+        print(f"Test Accuracy: {acc:.4f} | Test F1 (pozitívna trieda): {f1_pos:.4f}")
+        print(classification_report(y_test, y_pred, target_names=target_names, zero_division=0))
+        print("Confusion Matrix:")
+        print(confusion_matrix(y_test, y_pred))
+        print(f"Uložené do: {exp_path}")
+
+        summary_rows.append({
+            "model": model_tag,
+            "best_params": str(grid.best_params_),
+            "test_acc": round(acc, 4),
+            "test_f1_pos": round(f1_pos, 4),
+            "saved_path": exp_path
+        })
+
+        if f1_pos > best_f1:
+            best_f1 = f1_pos
+            best_model = grid.best_estimator_
+            best_name = model_tag
+
+    # Uložíme celkovo najlepší model pre danú kategóriu do ./models/
+    final_best_path = f"./models/best_{task_prefix}.joblib"
+    joblib.dump(best_model, final_best_path)
+    print(f"\n>>> Najlepší {task_prefix} model ({best_name}, F1={best_f1:.4f}) uložený do: {final_best_path}")
+
+    return pd.DataFrame(summary_rows)
+
+
+# Načítanie dát a príprava cieľových stĺpcov
 df = pd.read_csv("train.csv", nrows=10000)
-
-# 2. Vyčistenie textu
 df["clean_text"] = df["comment_text"].apply(clean_text)
+df["violence_combined"] = (
+    (df["threat"] == 1) |
+    (df["severe_toxic"] == 1) |
+    (df["identity_hate"] == 1)
+).astype(int)
 
-# 3. Binárny cieľ: Je to obscene (1) alebo nie (0)?
-X = df["clean_text"].values
-y = df["obscene"].values
-
-print(f"Počet pozitívnych vzoriek (Sexual / Obscene): {y.sum()}")
-
-# 4. Train/Test split a TF-IDF
-X_train, X_test, y_train, y_test = train_test_split(
-    X, y, test_size=0.2, random_state=42, stratify=y
+df_violence_summary = run_text_experiments(
+    df=df,
+    target_col="violence_combined",
+    task_prefix="violence",
+    target_names=["Safe/Other", "Violence/Aggression"]
 )
 
-vectorizer_sexual = TfidfVectorizer(max_features=5000)
-X_train_vec = vectorizer_sexual.fit_transform(X_train)
-X_test_vec = vectorizer_sexual.transform(X_test)
+df_sexual_summary = run_text_experiments(
+    df=df,
+    target_col="obscene",
+    task_prefix="sexual",
+    target_names=["Safe/Other", "Sexual/Obscene"]
+)
 
-# 5. Tréning binárneho SVM pre Sexual (s vyvážením tried)
-svm_sexual = LinearSVC(class_weight='balanced', random_state=42)
-svm_sexual.fit(X_train_vec, y_train)
+print("\n=== Súhrn experimentov (Violence) ===")
+print(df_violence_summary.to_string(index=False))
 
-# 6. Vyhodnotenie
-y_pred = svm_sexual.predict(X_test_vec)
-print("\n--- Výsledky pre Sexual / Obscene model ---")
-print(f"Accuracy: {accuracy_score(y_test, y_pred):.4f}")
-print("\nClassification Report:")
-print(classification_report(y_test, y_pred, target_names=['Safe/Other', 'Sexual/Obscene']))
-print("Confusion Matrix:")
-print(confusion_matrix(y_test, y_pred))
-
-# 7. Uloženie modelu a vektorizátora
-os.makedirs("./models", exist_ok=True)
-joblib.dump(svm_sexual, "./models/svm_sexual.joblib")
-joblib.dump(vectorizer_sexual, "./models/tfidf_sexual.joblib")
-print("\nSexual model a vektorizátor úspešne uložené do ./models/")
+print("\n=== Súhrn experimentov (Sexual) ===")
+print(df_sexual_summary.to_string(index=False))

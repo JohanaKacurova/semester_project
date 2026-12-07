@@ -1,0 +1,7 @@
+task,model,n_samples,accuracy,precision,recall,f1_pos,eval_sec
+violence,baseline_resnet18,60,0.9333,0.8519,1.0,0.92,1.95
+violence,baseline_mobilenet_v3_large,60,0.9667,0.92,1.0,0.9583,0.89
+violence,gemini_gemini-3.5-flash-lite,60,0.95,0.9545,0.913,0.9333,651.98
+sexual,baseline_resnet18,60,0.9,0.8696,0.8696,0.8696,0.55
+sexual,baseline_mobilenet_v3_large,60,0.9833,0.9583,1.0,0.9787,0.54
+sexual,gemini_gemini-3.5-flash-lite,60,0.65,1.0,0.087,0.16,626.1

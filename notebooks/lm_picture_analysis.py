@@ -7,81 +7,124 @@ Original file is located at
     https://colab.research.google.com/drive/18Pt2QSvpHMvGkc8Hm3MIwT9dVkXmfRds
 """
 
-## violent picture analysis
+import os
+import zipfile
+
+archives = [
+    ("data_sexual.zip", "./data_sexual"),
+    ("data_violence.zip", "./data_violence"),
+]
+
+for zip_path, extract_dir in archives:
+    if not os.path.exists(zip_path):
+        print(f"Chyba: Súbor '{zip_path}' nebol nájdený.")
+        continue
+
+    os.makedirs(extract_dir, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        zf.extractall(extract_dir)
+
+    # Ak archív vnútri obsahoval rovnako pomenovaný podpriečinok (napr. ./data_sexual/data_sexual),
+    # presunieme jeho obsah o úroveň vyššie, aby ImageFolder našiel triedy správne.
+    nested_dir = os.path.join(extract_dir, os.path.splitext(os.path.basename(zip_path))[0])
+    if os.path.isdir(nested_dir):
+        for item in os.listdir(nested_dir):
+            src = os.path.join(nested_dir, item)
+            dst = os.path.join(extract_dir, item)
+            if not os.path.exists(dst):
+                os.rename(src, dst)
+        if not os.listdir(nested_dir):
+            os.rmdir(nested_dir)
+
+    print(f"Rozbalené: {zip_path} -> {extract_dir} | Položky: {os.listdir(extract_dir)}")
 
 import os
+import time
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.utils.data import DataLoader, random_split
+from torch.utils.data import DataLoader, Subset
 from torchvision import datasets, models, transforms
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import (
+    classification_report,
+    confusion_matrix,
+    accuracy_score,
+    f1_score,
+    precision_score,
+    recall_score,
+)
+import pandas as pd
 from tqdm import tqdm
-from sklearn.metrics import classification_report, confusion_matrix, accuracy_score
 
 # 1. Zariadenie (GPU / CPU)
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-print(f"--- VIOLENCE MODEL --- Používané zariadenie: {device}")
+print(f"Používané zariadenie: {device}")
 
 # 2. Transformácie
 train_transform = transforms.Compose([
     transforms.Resize((224, 224)),
     transforms.RandomHorizontalFlip(),
     transforms.ToTensor(),
-    transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+    transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
 ])
 
 test_transform = transforms.Compose([
     transforms.Resize((224, 224)),
     transforms.ToTensor(),
-    transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+    transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
 ])
 
-# 3. Cesta k datasetu pre Violence
-dataset_dir = './data_violence'
 
-if os.path.exists(dataset_dir):
-    # Načítame dataset dvakrát s príslušnými transformáciami, aby sa neprepísali
-    full_train_data = datasets.ImageFolder(root=dataset_dir, transform=train_transform)
-    full_test_data = datasets.ImageFolder(root=dataset_dir, transform=test_transform)
+def build_model(arch_name: str, num_classes: int = 2):
+    """Vytvorí predtrénovaný model (ResNet-18 alebo MobileNet V3 Large) s úpravou hlavy."""
+    if arch_name == "resnet18":
+        model = models.resnet18(weights=models.ResNet18_Weights.DEFAULT)
+        for param in model.parameters():
+            param.requires_grad = False
+        model.fc = nn.Linear(model.fc.in_features, num_classes)
+        trainable_params = model.fc.parameters()
 
-    class_names = full_train_data.classes
-    print(f"Nájdené triedy: {class_names}")
-    print(f"Celkový počet obrázkov (Violence): {len(full_train_data)}")
+    elif arch_name == "mobilenet_v3_large":
+        model = models.mobilenet_v3_large(weights=models.MobileNet_V3_Large_Weights.DEFAULT)
+        for param in model.parameters():
+            param.requires_grad = False
+        last_idx = len(model.classifier) - 1
+        in_features = model.classifier[last_idx].in_features
+        model.classifier[last_idx] = nn.Linear(in_features, num_classes)
+        trainable_params = model.classifier[last_idx].parameters()
 
-    train_size = int(0.8 * len(full_train_data))
-    test_size = len(full_train_data) - train_size
+    else:
+        raise ValueError(f"Nepodporovaná architektúra: {arch_name}")
 
-    # Rovnaký seed (42) zaručí presne rovnaké rozdelenie indexov
-    train_dataset, _ = random_split(
-        full_train_data, [train_size, test_size], generator=torch.Generator().manual_seed(42)
-    )
-    _, test_dataset = random_split(
-        full_test_data, [train_size, test_size], generator=torch.Generator().manual_seed(42)
-    )
+    return model.to(device), trainable_params
 
-    train_loader = DataLoader(train_dataset, batch_size=32, shuffle=True, num_workers=2)
-    test_loader = DataLoader(test_dataset, batch_size=32, shuffle=False, num_workers=2)
 
-    # 4. Model
-    model = models.resnet18(weights=models.ResNet18_Weights.DEFAULT)
-    for param in model.parameters():
-        param.requires_grad = False
-
-    model.fc = nn.Linear(model.fc.in_features, 2)
-    model = model.to(device)
-
+def train_single_arch(
+    arch_name: str,
+    train_loader: DataLoader,
+    test_loader: DataLoader,
+    train_len: int,
+    class_names: list,
+    task_prefix: str,
+    pos_label_idx: int,
+    epochs: int = 3,
+    lr: float = 0.001,
+):
+    """Natrénuje jednu architektúru, vyhodnotí ju na teste a uloží váhy."""
+    model, trainable_params = build_model(arch_name, num_classes=len(class_names))
     criterion = nn.CrossEntropyLoss()
-    optimizer = optim.Adam(model.fc.parameters(), lr=0.001)
+    optimizer = optim.Adam(trainable_params, lr=lr)
 
-    # 5. Tréning
-    EPOCHS = 3
-    print(f"Spúšťam trénovanie Violence modelu na {EPOCHS} epoch...")
-    for epoch in range(EPOCHS):
+    start_time = time.time()
+    print(f"\n--- Trénovanie [{task_prefix}] | Architektúra: {arch_name} (epochs={epochs}, lr={lr}) ---")
+
+    for epoch in range(epochs):
         model.train()
         running_loss = 0.0
         correct, total = 0, 0
 
-        for images, labels in tqdm(train_loader, desc=f"Epoch {epoch+1}/{EPOCHS}"):
+        for images, labels in tqdm(train_loader, desc=f"{arch_name} | Epoch {epoch+1}/{epochs}"):
             images, labels = images.to(device), labels.to(device)
             optimizer.zero_grad()
             outputs = model(images)
@@ -94,13 +137,13 @@ if os.path.exists(dataset_dir):
             total += labels.size(0)
             correct += (predicted == labels).sum().item()
 
-        print(f" -> Loss: {running_loss/len(train_dataset):.4f} | Acc: {correct/total*100:.2f}%")
+        print(f"  Epoch {epoch+1}/{epochs} -> Loss: {running_loss/train_len:.4f} | Train Acc: {correct/total*100:.2f}%")
 
-    # 6. Vyhodnotenie na testovacej množine (nevidené dáta)
+    train_time_sec = time.time() - start_time
+
+    # Vyhodnotenie na testovacej množine
     model.eval()
-    all_preds = []
-    all_labels = []
-
+    all_preds, all_labels = [], []
     with torch.no_grad():
         for images, labels in test_loader:
             images = images.to(device)
@@ -109,132 +152,123 @@ if os.path.exists(dataset_dir):
             all_preds.extend(predicted.cpu().numpy())
             all_labels.extend(labels.cpu().numpy())
 
-    print("\n--- Výsledky pre ResNet-18 (Violence) na testovacích dátach ---")
-    print(f"Test Accuracy: {accuracy_score(all_labels, all_preds):.4f}")
+    acc = accuracy_score(all_labels, all_preds)
+    prec_pos = precision_score(all_labels, all_preds, pos_label=pos_label_idx, zero_division=0)
+    rec_pos = recall_score(all_labels, all_preds, pos_label=pos_label_idx, zero_division=0)
+    f1_pos = f1_score(all_labels, all_preds, pos_label=pos_label_idx, zero_division=0)
+
+    print(f"\nVýsledky [{task_prefix} - {arch_name}] (čas tréningu: {train_time_sec:.1f}s):")
+    print(f"Test Accuracy: {acc:.4f} | Precision ({class_names[pos_label_idx]}): {prec_pos:.4f} | Recall: {rec_pos:.4f} | F1: {f1_pos:.4f}")
     print("\nClassification Report:")
-    print(classification_report(all_labels, all_preds, target_names=class_names))
+    print(classification_report(all_labels, all_preds, target_names=class_names, zero_division=0))
     print("Confusion Matrix:")
     print(confusion_matrix(all_labels, all_preds))
 
-    # 7. Uloženie
-    os.makedirs("./models", exist_ok=True)
-    model_path = "./models/resnet_violence.pth"
-    torch.save(model.state_dict(), model_path)
-    print(f"\nViolence model úspešne uložený do: {model_path}\n")
-else:
-    print(f"Chyba: Priečinok '{dataset_dir}' nebol nájdený.")
+    # Uložíme každý natrénovaný model aj do ./models/experiments/
+    os.makedirs("./models/experiments", exist_ok=True)
+    exp_path = f"./models/experiments/{arch_name}_{task_prefix}.pth"
+    torch.save(model.state_dict(), exp_path)
+    print(f"Model uložený do: {exp_path}")
 
-## sexual picture analysis
+    return {
+        "task": task_prefix,
+        "architecture": arch_name,
+        "accuracy": round(acc, 4),
+        "precision_pos": round(prec_pos, 4),
+        "recall_pos": round(rec_pos, 4),
+        "f1_pos": round(f1_pos, 4),
+        "train_sec": round(train_time_sec, 1),
+        "saved_path": exp_path,
+        "state_dict": model.state_dict(),
+    }
 
-import os
-import torch
-import torch.nn as nn
-import torch.optim as optim
-from torch.utils.data import DataLoader, random_split
-from torchvision import datasets, models, transforms
-from tqdm import tqdm
-from sklearn.metrics import classification_report, confusion_matrix, accuracy_score
 
-# 1. Zariadenie (GPU / CPU)
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-print(f"--- SEXUAL MODEL --- Používané zariadenie: {device}")
+def compare_image_models(dataset_dir: str, task_prefix: str, pos_class_name: str, epochs: int = 3):
+    """Stratifikovane rozdelí dataset a porovná ResNet-18 a MobileNet V3 Large."""
+    if not os.path.exists(dataset_dir):
+        print(f"Chyba: Priečinok '{dataset_dir}' nebol nájdený.")
+        return pd.DataFrame()
 
-# 2. Transformácie
-train_transform = transforms.Compose([
-    transforms.Resize((224, 224)),
-    transforms.RandomHorizontalFlip(),
-    transforms.ToTensor(),
-    transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
-])
-
-test_transform = transforms.Compose([
-    transforms.Resize((224, 224)),
-    transforms.ToTensor(),
-    transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
-])
-
-# 3. Cesta k datasetu pre Sexual
-dataset_dir = './data_sexual'
-
-if os.path.exists(dataset_dir):
     full_train_data = datasets.ImageFolder(root=dataset_dir, transform=train_transform)
     full_test_data = datasets.ImageFolder(root=dataset_dir, transform=test_transform)
 
     class_names = full_train_data.classes
-    print(f"Nájdené triedy: {class_names}")
-    print(f"Celkový počet obrázkov (Sexual): {len(full_train_data)}")
+    targets = full_train_data.targets
+    indices = list(range(len(full_train_data)))
 
-    train_size = int(0.8 * len(full_train_data))
-    test_size = len(full_train_data) - train_size
+    if pos_class_name not in full_train_data.class_to_idx:
+        raise ValueError(f"Trieda '{pos_class_name}' sa nenachádza v {full_train_data.class_to_idx}")
+    pos_label_idx = full_train_data.class_to_idx[pos_class_name]
 
-    train_dataset, _ = random_split(
-        full_train_data, [train_size, test_size], generator=torch.Generator().manual_seed(42)
+    # Stratifikované rozdelenie 80/20 podľa tried
+    train_idx, test_idx = train_test_split(
+        indices,
+        test_size=0.2,
+        random_state=42,
+        stratify=targets,
     )
-    _, test_dataset = random_split(
-        full_test_data, [train_size, test_size], generator=torch.Generator().manual_seed(42)
-    )
+
+    train_dataset = Subset(full_train_data, train_idx)
+    test_dataset = Subset(full_test_data, test_idx)
+
+    print(f"\n==========================================")
+    print(f"Kategória: {task_prefix.upper()} | Pozitívna trieda: '{pos_class_name}' (idx={pos_label_idx})")
+    print(f"Triedy: {class_names} | Spolu: {len(full_train_data)} | Train: {len(train_dataset)} | Test: {len(test_dataset)}")
+    print(f"==========================================")
 
     train_loader = DataLoader(train_dataset, batch_size=32, shuffle=True, num_workers=2)
     test_loader = DataLoader(test_dataset, batch_size=32, shuffle=False, num_workers=2)
 
-    # 4. Model
-    model = models.resnet18(weights=models.ResNet18_Weights.DEFAULT)
-    for param in model.parameters():
-        param.requires_grad = False
+    architectures = ["resnet18", "mobilenet_v3_large"]
+    results = []
 
-    model.fc = nn.Linear(model.fc.in_features, 2)
-    model = model.to(device)
+    for arch in architectures:
+        res = train_single_arch(
+            arch_name=arch,
+            train_loader=train_loader,
+            test_loader=test_loader,
+            train_len=len(train_dataset),
+            class_names=class_names,
+            task_prefix=task_prefix,
+            pos_label_idx=pos_label_idx,
+            epochs=epochs,
+            lr=0.001,
+        )
+        results.append(res)
 
-    criterion = nn.CrossEntropyLoss()
-    optimizer = optim.Adam(model.fc.parameters(), lr=0.001)
+    # Určíme lepší model podľa F1 na pozitívnej triede (pri rovnosti podľa accuracy)
+    best_res = max(results, key=lambda x: (x["f1_pos"], x["accuracy"]))
 
-    # 5. Tréning
-    EPOCHS = 3
-    print(f"Spúšťam trénovanie Sexual modelu na {EPOCHS} epoch...")
-    for epoch in range(EPOCHS):
-        model.train()
-        running_loss = 0.0
-        correct, total = 0, 0
-
-        for images, labels in tqdm(train_loader, desc=f"Epoch {epoch+1}/{EPOCHS}"):
-            images, labels = images.to(device), labels.to(device)
-            optimizer.zero_grad()
-            outputs = model(images)
-            loss = criterion(outputs, labels)
-            loss.backward()
-            optimizer.step()
-
-            running_loss += loss.item() * images.size(0)
-            _, predicted = torch.max(outputs.data, 1)
-            total += labels.size(0)
-            correct += (predicted == labels).sum().item()
-
-        print(f" -> Loss: {running_loss/len(train_dataset):.4f} | Acc: {correct/total*100:.2f}%")
-
-    # 6. Vyhodnotenie na testovacej množine (nevidené dáta)
-    model.eval()
-    all_preds = []
-    all_labels = []
-
-    with torch.no_grad():
-        for images, labels in test_loader:
-            images = images.to(device)
-            outputs = model(images)
-            _, predicted = torch.max(outputs.data, 1)
-            all_preds.extend(predicted.cpu().numpy())
-            all_labels.extend(labels.cpu().numpy())
-
-    print("\n--- Výsledky pre ResNet-18 (Sexual) na testovacích dátach ---")
-    print(f"Test Accuracy: {accuracy_score(all_labels, all_preds):.4f}")
-    print("\nClassification Report:")
-    print(classification_report(all_labels, all_preds, target_names=class_names))
-    print("Confusion Matrix:")
-    print(confusion_matrix(all_labels, all_preds))
-
-    # 7. Uloženie
     os.makedirs("./models", exist_ok=True)
-    model_path = "./models/resnet_sexual.pth"
-    torch.save(model.state_dict(), model_path)
-    print(f"\nSexual model úspešne uložený do: {model_path}\n")
-else:
-    print(f"Chyba: Priečinok '{dataset_dir}' nebol nájdený.")
+    best_path = f"./models/best_{task_prefix}_img.pth"
+    torch.save(best_res["state_dict"], best_path)
+
+    # Zachováme aj samostatné prehľadné súbory pre oba hlavné modely v ./models/
+    for r in results:
+        arch_out = f"./models/{r['architecture']}_{task_prefix}.pth"
+        torch.save(r["state_dict"], arch_out)
+
+    print(f"\n>>> Najlepší model pre [{task_prefix}]: {best_res['architecture']} (F1={best_res['f1_pos']:.4f}) -> uložený aj ako {best_path}")
+
+    df_res = pd.DataFrame([{k: v for k, v in r.items() if k != "state_dict"} for r in results])
+    return df_res
+
+
+# Spustenie pre Violence aj Sexual
+df_violence_img = compare_image_models(
+    dataset_dir="./data_violence",
+    task_prefix="violence",
+    pos_class_name="violence",
+    epochs=3,
+)
+
+df_sexual_img = compare_image_models(
+    dataset_dir="./data_sexual",
+    task_prefix="sexual",
+    pos_class_name="sexual",
+    epochs=3,
+)
+
+df_all_img = pd.concat([df_violence_img, df_sexual_img], ignore_index=True)
+print("\n=== Súhrnné porovnanie obrazových modelov (stratifikovaný split) ===")
+print(df_all_img.to_string(index=False))

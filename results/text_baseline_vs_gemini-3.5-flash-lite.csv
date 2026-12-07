@@ -1,0 +1,11 @@
+task,model,n_samples,accuracy,precision,recall,f1_pos,eval_sec
+violence,baseline_linearsvc,60,0.9667,0.0,0.0,0.0,0.65
+violence,baseline_logreg,60,0.9667,0.0,0.0,0.0,0.13
+violence,baseline_rf,60,0.8667,0.0,0.0,0.0,1.32
+violence,baseline_best,60,0.9667,0.0,0.0,0.0,0.11
+violence,gemini_gemini-3.5-flash-lite,60,0.95,0.25,1.0,0.4,544.26
+sexual,baseline_linearsvc,60,0.9667,0.75,0.75,0.75,0.04
+sexual,baseline_logreg,60,0.95,0.5714,1.0,0.7273,0.04
+sexual,baseline_rf,60,0.9667,1.0,0.5,0.6667,0.17
+sexual,baseline_best,60,0.9667,0.75,0.75,0.75,0.04
+sexual,gemini_gemini-3.5-flash-lite,60,1.0,1.0,1.0,1.0,466.15
